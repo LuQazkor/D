@@ -1,352 +1,438 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>ICU Code Blue Simulator</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-
-  <style>
-    html, body {
-      width: 100%;
-      height: 100%;
-      margin: 0;
-      overflow: hidden;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont;
-      background: #000;
-    }
-
-    #ui {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      background: rgba(0,0,0,0.75);
-      color: #0f0;
-      padding: 12px;
-      border-radius: 10px;
-      width: 260px;
-    }
-
-    #ui h2 {
-      margin: 0 0 8px 0;
-      font-size: 16px;
-      color: #fff;
-    }
-
-    .vital {
-      font-size: 14px;
-      margin: 4px 0;
-    }
-
-    button {
-      width: 100%;
-      margin-top: 8px;
-      padding: 10px;
-      font-size: 14px;
-      border-radius: 8px;
-      border: none;
-      background: #222;
-      color: #fff;
-    }
-
-    button:active {
-      background: #444;
-    }
-
-    canvas {
-      width: 100%;
-      height: 100%;
-      touch-action: none;
-    }
-  </style>
-
-  <script src="https://cdn.babylonjs.com/babylon.js"></script>
-</head>
-
-<body>
-
-<div id="ui">
-  <h2>ICU Monitor</h2>
-  <div class="vital">HR: <span id="hr"></span></div>
-  <div class="vital">BP: <span id="bp"></span></div>
-  <div class="vital">SpO₂: <span id="spo2"></span></div>
-  <div class="vital">Rhythm: <span id="rhythm"></span></div>
-  <div class="vital">State: <span id="state"></span></div>
-
-  <div id="timer" class="vital">Time: 00:00</div>
-
-  <button onclick="triggerCodeBlue()">🚨 Code Blue</button>
-  <button onclick="defibrillate()">⚡ Defibrillate</button>
-  <button onclick="administerEpi()">💉 Epinephrine</button>
-</div>
-
-<canvas id="renderCanvas"></canvas>
-
-<script>
-// =========================
-// BABYLON SCENE SETUP
-=========================
-const canvas = document.getElementById("renderCanvas");
-const engine = new BABYLON.Engine(canvas, true);
-
-const scene = new BABYLON.Scene(engine);
-
-// Create the camera (Universal for mobile and desktop)
-const camera = new BABYLON.UniversalCamera(
-  "Camera", 
-  new BABYLON.Vector3(0, 1, -5), 
-  scene
-);
-
-// Attach controls to the camera (touch for mobile, mouse/keyboard for desktop)
-camera.attachControl(canvas, true);
-camera.speed = 0.5;
-camera.inertia = 0.9;
-
-// Add basic lighting
-const light = new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
-
-// Clear the background to dark for ICU feel
-scene.clearColor = new BABYLON.Color4(0.05, 0.05, 0.08, 1);
-
-// =========================
-// Load the ICU room model
-=========================
-BABYLON.SceneLoader.Append("https://your-repo-link-to-room.glb", "", scene, (loadedScene) => {
-  loadedScene.createDefaultEnvironment();
-  camera.target = loadedScene.getMeshByName("Bed");  // Focus camera on the bed
-  camera.radius = 12;  // Adjust the camera distance
-  camera.heightOffset = 2;
-  console.log("ICU Room loaded!");
-  addInteractivity(loadedScene);
-});
-
-// =========================
-// ICU PATIENT STATE MACHINE (with ACLS)
-=========================
-const PatientState = {
-  STABLE: "Stable",
-  DETERIORATING: "Deteriorating",
-  CARDIAC_ARREST: "Cardiac Arrest",
-  ROSC: "ROSC",
-  DEAD: "Death"
-};
-
-let patient = {
-  state: PatientState.STABLE,
-  hr: 82,
-  spo2: 98,
-  bpSys: 120,
-  bpDia: 80,
-  rhythm: "NSR",
-  arrestTimer: 0,
-  cprCycles: 0,
-  epiAdminTimer: 0,
-  shockWindowTimer: 0,
-  lastEpiTime: 0,
-  lastShockTime: 0
-};
-
-// =========================
-// UI UPDATE FUNCTION
-=========================
-function updateUI() {
-  document.getElementById("hr").textContent = patient.hr;
-  document.getElementById("bp").textContent = `${patient.bpSys}/${patient.bpDia}`;
-  document.getElementById("spo2").textContent = patient.spo2 + "%";
-  document.getElementById("rhythm").textContent = patient.rhythm;
-  document.getElementById("state").textContent = patient.state;
-
-  // Timer update (in minutes)
-  let minutes = Math.floor(patient.arrestTimer / 60000);
-  let seconds = Math.floor((patient.arrestTimer % 60000) / 1000);
-  document.getElementById("timer").textContent = `Time: ${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-}
-
-// =========================
-// CODE BLUE LOGIC
-=========================
-function triggerCodeBlue() {
-  if (patient.state !== PatientState.CARDIAC_ARREST) {
-    patient.state = PatientState.CARDIAC_ARREST;
-    patient.hr = 0;
-    patient.bpSys = 0;
-    patient.bpDia = 0;
-    patient.spo2 = Math.max(patient.spo2 - 10, 50);
-    patient.rhythm = "VF";
-    patient.arrestTimer = 0;
-    console.log("Code Blue Triggered!");
-  }
-}
-
-// =========================
-// DEFIBRILLATION LOGIC
-=========================
-function defibrillate() {
-  if (patient.state === PatientState.CARDIAC_ARREST) {
-    const success = Math.random() > 0.4;  // 40% success rate for shock
-    if (success) {
-      patient.state = PatientState.ROSC;
-      patient.hr = 90;
-      patient.bpSys = 110;
-      patient.bpDia = 70;
-      patient.spo2 = 96;
-      patient.rhythm = "NSR";
-      console.log("Defibrillation successful, ROSC achieved!");
-    } else {
-      console.log("Defibrillation failed. Continue CPR.");
-    }
-    updateUI();
-  }
-}
-
-// =========================
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Babylon Bulletproof Bootstrap</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+  <title>ICU + Avatar (Babylon)</title>
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#000; }
+    canvas { position:fixed; inset:0; width:100%; height:100%; touch-action:none; }
+
+    /* HUD pinned correctly on iPhone Safari */
+    #hud {
+      position: fixed;
+      top: env(safe-area-inset-top, 12px);
+      left: env(safe-area-inset-left, 12px);
+      z-index: 9999;
+      max-width: calc(100vw - 24px);
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(0,0,0,0.55);
+      backdrop-filter: blur(8px);
+      color: #7CFF7C;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 12px;
+      line-height: 1.35;
+      pointer-events: none;
+      white-space: pre;
+    }
+
+    /* Two thumbsticks */
+    .stickZone {
+      position: fixed;
+      bottom: calc(env(safe-area-inset-bottom, 12px) + 12px);
+      width: 150px;
+      height: 150px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.12);
+      backdrop-filter: blur(6px);
+      z-index: 9998;
+      touch-action: none;
+      user-select: none;
+    }
+    #leftZone { left: calc(env(safe-area-inset-left, 12px) + 12px); }
+    #rightZone { right: calc(env(safe-area-inset-right, 12px) + 12px); }
+
+    .knob {
+      position: absolute;
+      left: 50%; top: 50%;
+      width: 64px; height: 64px;
+      margin-left: -32px; margin-top: -32px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.18);
+      border: 1px solid rgba(255,255,255,0.22);
+      box-shadow: 0 8px 18px rgba(0,0,0,0.25);
+      pointer-events: none;
+    }
+
+    /* Minimal top-right mini button */
+    #resetBtn {
+      position: fixed;
+      top: env(safe-area-inset-top, 12px);
+      right: env(safe-area-inset-right, 12px);
+      z-index: 10000;
+      width: 44px; height: 44px;
+      border-radius: 12px;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.18);
+      backdrop-filter: blur(8px);
+      display:flex; align-items:center; justify-content:center;
+      color:#fff;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      font-size: 18px;
+      user-select:none;
+      -webkit-user-select:none;
+      touch-action:none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="renderCanvas"></canvas>
+
+  <div id="hud">Booting…</div>
+  <div id="resetBtn" title="Reset">⟲</div>
+
+  <div id="leftZone" class="stickZone"><div class="knob" id="leftKnob"></div></div>
+  <div id="rightZone" class="stickZone"><div class="knob" id="rightKnob"></div></div>
 
   <script src="https://cdn.babylonjs.com/babylon.js"></script>
   <script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
 
-  <style>
-    html, body {
-      width: 100%;
-      height: 100%;
-      margin: 0;
-      padding: 0;
-      overflow: hidden;
-      background: #000;
-      touch-action: none;
-    }
-
-    #renderCanvas {
-      width: 100%;
-      height: 100%;
-      touch-action: none;
-    }
-
-    #status {
-      position: fixed;
-      top: 10px;
-      left: 10px;
-      background: rgba(0,0,0,0.75);
-      color: #0f0;
-      font-family: monospace;
-      font-size: 14px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      z-index: 10;
-      max-width: 90vw;
-    }
-  </style>
-</head>
-
-<body>
-  <div id="status">Booting…</div>
-  <canvas id="renderCanvas"></canvas>
-
   <script>
-    const statusEl = document.getElementById("status");
-    const canvas = document.getElementById("renderCanvas");
+    // ---------- URL params ----------
+    // Example:
+    //   index.html?room=ICU.glb&avatar=Avatar.glb
+    const params = new URLSearchParams(location.search);
+    const ROOM_FILE   = params.get("room")   || "room.glb";
+    const AVATAR_FILE = params.get("avatar") || "avatar.glb";
 
-    function log(msg) {
-      console.log(msg);
-      statusEl.textContent = msg;
+    // Targets (meters)
+    const TARGET_ROOM_MAX = 12.0;  // overall largest dimension
+    const TARGET_AVATAR_H = 1.70;  // height
+
+    // Feel tuning
+    const MOVE_SPEED_MPS = 2.2;       // meters/sec
+    const LOOK_SENS_TOUCH = 0.012;    // radians per pixel-ish (scaled below)
+    const LOOK_SENS_MOUSE = 0.002;
+    const CAMERA_HEIGHT = 1.6;
+    const CAMERA_BACK = 2.8;
+    const CAMERA_INERTIA = 0.05;
+
+    const canvas = document.getElementById("renderCanvas");
+    const hud = document.getElementById("hud");
+    const resetBtn = document.getElementById("resetBtn");
+
+    const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: false, stencil: true });
+
+    const scene = new BABYLON.Scene(engine);
+    scene.clearColor = new BABYLON.Color4(0,0,0,1);
+
+    // Lights
+    const hemi = new BABYLON.HemisphericLight("hemi", new BABYLON.Vector3(0,1,0), scene);
+    hemi.intensity = 0.9;
+
+    // Player rig
+    const player = new BABYLON.TransformNode("player", scene);
+    player.position.set(0, 0, 0);
+    let yaw = 0;      // player yaw (left/right)
+    let pitch = 0;    // camera pitch (up/down)
+
+    // Camera behind player
+    const cam = new BABYLON.UniversalCamera("cam", new BABYLON.Vector3(0, CAMERA_HEIGHT, -CAMERA_BACK), scene);
+    cam.parent = player;
+    cam.minZ = 0.05;
+    cam.fov = 1.0; // ~57°
+    cam.inertia = CAMERA_INERTIA;
+    cam.inputs.clear(); // we handle movement/rotation ourselves
+    scene.activeCamera = cam;
+
+    // Collisions / gravity (works if your room GLB has sane geometry)
+    scene.collisionsEnabled = true;
+    cam.checkCollisions = true;
+    cam.applyGravity = true;
+    cam.ellipsoid = new BABYLON.Vector3(0.25, 0.9, 0.25);
+    scene.gravity = new BABYLON.Vector3(0, -0.35, 0); // mild (Babylon units ~= meters here after normalization)
+
+    // ---------- Bounds + Scaling helpers ----------
+    function getHierarchyBounds(root) {
+      const meshes = root.getChildMeshes ? root.getChildMeshes(false) : [];
+      if (!meshes.length) return null;
+
+      let min = new BABYLON.Vector3(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+      let max = new BABYLON.Vector3(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY);
+
+      for (const m of meshes) {
+        m.computeWorldMatrix(true);
+        const bi = m.getBoundingInfo();
+        const bmin = bi.boundingBox.minimumWorld;
+        const bmax = bi.boundingBox.maximumWorld;
+        min = BABYLON.Vector3.Minimize(min, bmin);
+        max = BABYLON.Vector3.Maximize(max, bmax);
+      }
+
+      const size = max.subtract(min);
+      const center = min.add(size.scale(0.5));
+      return { min, max, size, center };
     }
 
-    // --- ENGINE ---
-    log("Creating engine…");
-    const engine = new BABYLON.Engine(canvas, true);
+    function scaleRootToTarget(root, target, mode /* "y" | "max" */) {
+      const b = getHierarchyBounds(root);
+      if (!b) return;
 
-    // --- SCENE ---
-    log("Creating scene…");
-    const scene = new BABYLON.Scene(engine);
-    scene.clearColor = new BABYLON.Color4(0.08, 0.08, 0.08, 1);
+      const current = (mode === "y") ? b.size.y : Math.max(b.size.x, b.size.y, b.size.z);
+      if (current <= 1e-6) return;
 
-    // --- CAMERA ---
-    log("Creating camera…");
-    const camera = new BABYLON.UniversalCamera(
-      "cam",
-      new BABYLON.Vector3(0, 1.6, -5),
-      scene
-    );
-    camera.attachControl(canvas, true);
-    camera.speed = 0.25;
+      const s = target / current;
+      root.scaling.scaleInPlace(s);
 
-    // --- LIGHT ---
-    log("Creating light…");
-    const light = new BABYLON.HemisphericLight(
-      "light",
-      new BABYLON.Vector3(0, 1, 0),
-      scene
-    );
-    light.intensity = 1.0;
+      // Recompute after scaling
+      root.computeWorldMatrix(true);
+      const b2 = getHierarchyBounds(root);
+      if (!b2) return;
 
-    // --- FALLBACK GROUND (PROVES SCENE IS ALIVE) ---
-    const ground = BABYLON.MeshBuilder.CreateGround(
-      "ground",
-      { width: 10, height: 10 },
-      scene
-    );
+      // Put on ground (minY -> 0) and keep centered in X/Z
+      root.position.y -= b2.min.y;
+    }
 
-    log("Scene alive. Starting render loop…");
-
-    // --- RENDER LOOP (NEVER BLOCKED) ---
-    engine.runRenderLoop(() => {
-      scene.render();
-    });
-
-    window.addEventListener("resize", () => {
-      engine.resize();
-    });
-
-    // --- SAFE GLB LOADER ---
-    async function loadGLB(path, file) {
-      try {
-        log(`Loading ${file}…`);
-        const result = await BABYLON.SceneLoader.ImportMeshAsync(
-          null,
-          path,
-          file,
-          scene
-        );
-        log(`${file} loaded (${result.meshes.length} meshes)`);
-        return result;
-      } catch (err) {
-        console.error(err);
-        log(`${file} FAILED (scene still running)`);
-        return null;
+    function setCollisions(root, on) {
+      const meshes = root.getChildMeshes ? root.getChildMeshes(false) : [];
+      for (const m of meshes) {
+        m.checkCollisions = !!on;
       }
     }
 
-    // --- ASSET LOAD (NON-BLOCKING) ---
-    (async () => {
-      await loadGLB("glb/", "ICU.glb");
-      await loadGLB("glb/", "avatar.glb");
-      log("Boot complete.");
-    })();
+    // ---------- Thumbsticks ----------
+    function makeStick(zoneEl, knobEl) {
+      const state = { active:false, pid:null, x:0, y:0 }; // x,y in [-1..1]
+      const rectOf = () => zoneEl.getBoundingClientRect();
+
+      function setKnob(nx, ny) {
+        const r = rectOf();
+        const radius = Math.min(r.width, r.height) * 0.33;
+        knobEl.style.transform = `translate(${nx*radius}px, ${ny*radius}px)`;
+      }
+
+      function end() {
+        state.active = false;
+        state.pid = null;
+        state.x = 0; state.y = 0;
+        setKnob(0,0);
+      }
+
+      zoneEl.addEventListener("pointerdown", (e) => {
+        zoneEl.setPointerCapture(e.pointerId);
+        state.active = true;
+        state.pid = e.pointerId;
+        move(e);
+      }, { passive:false });
+
+      function move(e) {
+        if (!state.active || e.pointerId !== state.pid) return;
+        e.preventDefault();
+
+        const r = rectOf();
+        const cx = r.left + r.width/2;
+        const cy = r.top + r.height/2;
+        const dx = (e.clientX - cx);
+        const dy = (e.clientY - cy);
+
+        const max = Math.min(r.width, r.height) * 0.33;
+        let nx = dx / max;
+        let ny = dy / max;
+
+        const len = Math.hypot(nx, ny);
+        if (len > 1) { nx /= len; ny /= len; }
+
+        state.x = nx;
+        state.y = ny;
+        setKnob(nx, ny);
+      }
+
+      zoneEl.addEventListener("pointermove", move, { passive:false });
+      zoneEl.addEventListener("pointerup", end, { passive:false });
+      zoneEl.addEventListener("pointercancel", end, { passive:false });
+
+      return state;
+    }
+
+    const leftStick = makeStick(document.getElementById("leftZone"), document.getElementById("leftKnob"));
+    const rightStick = makeStick(document.getElementById("rightZone"), document.getElementById("rightKnob"));
+
+    // ---------- Mouse/Touch look fallback (drag anywhere NOT on sticks) ----------
+    let dragging = false;
+    let lastX = 0, lastY = 0;
+    let lastTouchDist = null;
+
+    function isInEl(x, y, el) {
+      const r = el.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      // ignore if starting on sticks or reset button
+      const x = e.clientX, y = e.clientY;
+      if (isInEl(x,y, document.getElementById("leftZone")) ||
+          isInEl(x,y, document.getElementById("rightZone")) ||
+          isInEl(x,y, resetBtn)) return;
+
+      dragging = true;
+      lastX = x; lastY = y;
+    }, { passive:true });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+
+      const scale = LOOK_SENS_TOUCH * 0.8;
+      yaw   -= dx * scale * 0.02;
+      pitch -= dy * scale * 0.02;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch));
+    }, { passive:true });
+
+    canvas.addEventListener("pointerup", () => dragging = false, { passive:true });
+    canvas.addEventListener("pointercancel", () => dragging = false, { passive:true });
+
+    // Pinch zoom (changes FOV)
+    canvas.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 2) { lastTouchDist = null; return; }
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const d = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      if (lastTouchDist == null) { lastTouchDist = d; return; }
+      const delta = d - lastTouchDist;
+      lastTouchDist = d;
+
+      cam.fov -= delta * 0.0006;
+      cam.fov = Math.max(0.45, Math.min(1.35, cam.fov));
+      e.preventDefault();
+    }, { passive:false });
+
+    // ---------- Keyboard (WASD) ----------
+    const keys = new Set();
+    window.addEventListener("keydown", (e) => keys.add(e.key.toLowerCase()));
+    window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+    // ---------- Reset ----------
+    function resetView() {
+      yaw = 0;
+      pitch = 0;
+      cam.fov = 1.0;
+    }
+    resetBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); resetView(); }, { passive:false });
+
+    // ---------- Load GLBs ----------
+    let roomRoot = null;
+    let avatarRoot = null;
+
+    async function loadGLB(file) {
+      // "" path means same folder as index.html
+      const result = await BABYLON.SceneLoader.ImportMeshAsync("", "./", file, scene);
+      // Create a root transform to manage scaling/positioning
+      const root = new BABYLON.TransformNode("root_" + file, scene);
+      for (const m of result.meshes) {
+        if (m === scene.meshes[0]) continue;
+        if (m.parent == null) m.parent = root;
+      }
+      return root;
+    }
+
+    async function boot() {
+      hud.textContent = `Booting...\nroom: ${ROOM_FILE}\navatar: ${AVATAR_FILE}`;
+
+      // Room
+      try {
+        roomRoot = await loadGLB(ROOM_FILE);
+        scaleRootToTarget(roomRoot, TARGET_ROOM_MAX, "max");
+        setCollisions(roomRoot, true);
+      } catch (e) {
+        hud.textContent = `FAILED room load\n${ROOM_FILE}\n${String(e)}`;
+        console.error(e);
+      }
+
+      // Avatar
+      try {
+        avatarRoot = await loadGLB(AVATAR_FILE);
+        scaleRootToTarget(avatarRoot, TARGET_AVATAR_H, "y");
+        // Attach avatar visuals to player rig
+        avatarRoot.parent = player;
+        avatarRoot.position.set(0, 0, 0);
+      } catch (e) {
+        hud.textContent += `\n\nFAILED avatar load\n${AVATAR_FILE}\n${String(e)}`;
+        console.error(e);
+      }
+
+      // Start position: try to put player near room center
+      if (roomRoot) {
+        const b = getHierarchyBounds(roomRoot);
+        if (b) {
+          player.position.x = b.center.x;
+          player.position.z = b.center.z;
+          player.position.y = 0;
+        }
+      }
+
+      hud.textContent = `Boot complete.\nHR:\nBP:\nSpO₂:\nRhythm:\nState:\nTime: 00:00`;
+    }
+
+    // ---------- Main loop (movement + look) ----------
+    scene.onBeforeRenderObservable.add(() => {
+      const dt = engine.getDeltaTime() / 1000;
+
+      // Right stick look
+      if (rightStick.active || Math.abs(rightStick.x) + Math.abs(rightStick.y) > 0.001) {
+        yaw   -= rightStick.x * 2.4 * dt;   // yaw speed
+        pitch -= rightStick.y * 1.8 * dt;   // pitch speed
+        pitch = Math.max(-1.2, Math.min(1.2, pitch));
+      }
+
+      // Mouse look (when pointer locked or right button dragging) not implemented; keep simple:
+      // If you want mouse: use drag on canvas already.
+
+      // Apply rotations
+      player.rotation.y = yaw;
+      cam.rotation.x = pitch;
+
+      // Left stick move
+      let moveX = 0, moveZ = 0;
+
+      // Stick
+      moveX += leftStick.x;
+      moveZ += -leftStick.y;
+
+      // Keys (WASD)
+      if (keys.has("w")) moveZ += 1;
+      if (keys.has("s")) moveZ -= 1;
+      if (keys.has("a")) moveX -= 1;
+      if (keys.has("d")) moveX += 1;
+
+      // Normalize
+      const len = Math.hypot(moveX, moveZ);
+      if (len > 1) { moveX /= len; moveZ /= len; }
+
+      if (Math.abs(moveX) + Math.abs(moveZ) > 0.001) {
+        // Move relative to yaw (player forward)
+        const forward = new BABYLON.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+        const right   = new BABYLON.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+        const v = forward.scale(moveZ).add(right.scale(moveX));
+        const speed = MOVE_SPEED_MPS;
+
+        // Use camera collision move (so we don't ghost through walls)
+        const disp = v.scale(speed * dt);
+        cam.moveWithCollisions(disp);
+
+        // Keep player aligned to camera XZ (camera is parented, but collisions move camera locally)
+        // So: move player by same delta in world space
+        player.position.addInPlace(disp);
+      }
+    });
+
+    // Render loop
+    engine.runRenderLoop(() => scene.render());
+    window.addEventListener("resize", () => engine.resize());
+
+    // Kick off
+    boot();
+
+    // Prevent iOS double-tap zoom
+    let lastTap = 0;
+    document.addEventListener("touchend", (e) => {
+      const now = Date.now();
+      if (now - lastTap < 300) e.preventDefault();
+      lastTap = now;
+    }, { passive:false });
   </script>
 </body>
-</html>nephrine", { size: 0.5 }, scene);
-  epinephrine.position = new BABYLON.Vector3(4, 1, 5);
-  epinephrine.actionManager = new BABYLON.ActionManager(scene);
-  epinephrine.actionManager.registerAction(
-    new BABYLON.ExecuteCodeAction(
-      BABYLON.ActionManager.OnPickTrigger,
-      function () {
-        administerEpi();  // Trigger epinephrine administration
-      }
-    )
-  );
-}
-
-// =========================
-// SIMULATION LOOP
-=========================
-scene.onBeforeRenderObservable.add(() => {
-  if (patient.state === PatientState.CARDIAC_ARREST) {
-    patient.arrestTimer += engine.getDeltaTime();
-
-    // Periodic
+</html>
